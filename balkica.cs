@@ -1,134 +1,125 @@
 using System.Globalization;
 using System.Net.Http.Json;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
-var builder = WebApplication.CreateBuilder(args);
-var app = builder.Build();
+var outputFile = Environment.GetEnvironmentVariable("OUTPUT_FILE") ?? "nernur.txt";
 
-app.MapGet("/playlist", async (IConfiguration config, ILoggerFactory loggerFactory) =>
+var useTrGroupsEnv = (Environment.GetEnvironmentVariable("USE_TR_GROUPS") ?? "false").ToLowerInvariant();
+var useTrGroups = useTrGroupsEnv is "1" or "true" or "yes";
+
+var initialCursors = Enumerable.Range(0, 150).Select(i => i * 100).ToList();
+
+var countries = new Dictionary<int, (string Eng, string Tr)>
 {
-    var logger = loggerFactory.CreateLogger("PlaylistGenerator");
+    [1] = ("Turkey", "Türkiye"),
+    [2] = ("Germany", "Almanya"),
+    [3] = ("France", "Fransa"),
+    [4] = ("France Sport", "Fransa Sport"),
+    [5] = ("Spain", "İspanya"),
+    [6] = ("Italy", "İtalya"),
+    [7] = ("Netherlands", "Hollanda"),
+    [8] = ("United Kingdom", "Birleşik Krallık"),
+    [9] = ("Portugal", "Portekiz"),
+    [10] = ("Russia", "Rusya"),
+    [11] = ("Poland", "Polonya"),
+    [12] = ("Romania", "Romanya"),
+    [13] = ("Balkans", "Balkanlar"),
+    [14] = ("Albania", "Arnavutluk"),
+    [15] = ("Bulgaria", "Bulgaristan"),
+    [16] = ("Arabia", "Arabistan"),
+};
 
-    var outputFile = Environment.GetEnvironmentVariable("OUTPUT_FILE")
-        ?? config["OUTPUT_FILE"]
-        ?? "nernur.txt";
+var categoryPriority = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
+{
+    ["TR Spor"] = 1,
+    ["TR Ulusal"] = 2,
+    ["TR Film"] = 3,
+    ["TR Haber"] = 4,
+    ["TR Yaşam"] = 5,
+    ["TR Yerel"] = 6,
+    ["TR Radyo"] = 7,
+    ["TR Müzik"] = 8,
+    ["TR Belgesel"] = 9,
+    ["TR Çocuk"] = 10,
+    ["TR Dini"] = 11,
+    ["TR Diğer"] = 12,
+};
 
-    var useTrGroupsEnv = (Environment.GetEnvironmentVariable("USE_TR_GROUPS")
-        ?? config["USE_TR_GROUPS"]
-        ?? "false").ToLowerInvariant();
-    var useTrGroups = useTrGroupsEnv is "1" or "true" or "yes";
+var handler = new HttpClientHandler
+{
+    ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
+};
 
-    var initialCursors = Enumerable.Range(0, 150).Select(i => i * 100).ToList();
+using var httpClient = new HttpClient(handler)
+{
+    Timeout = TimeSpan.FromSeconds(15)
+};
+httpClient.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "application/json");
+httpClient.DefaultRequestHeaders.TryAddWithoutValidation("Referer", "https://geil.to/");
+httpClient.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "AirTV-STB/1.0.0");
 
-    var countries = new Dictionary<int, (string Eng, string Tr)>
+var allChannels = new List<(int CountryOrder, ChannelRecord Channel)>();
+
+foreach (var kvp in countries)
+{
+    var countryOrder = kvp.Key;
+    var (engName, trName) = kvp.Value;
+
+    var groupChannels = await PlaylistService.FetchGroupAsync(
+        httpClient,
+        engName,
+        trName,
+        useTrGroups,
+        initialCursors
+    );
+
+    Console.WriteLine($"{trName} ({engName}): {groupChannels.Count} kanal kaydı oluşturuldu.");
+
+    foreach (var ch in groupChannels)
     {
-        [1] = ("Turkey", "Türkiye"),
-        [2] = ("Germany", "Almanya"),
-        [3] = ("France", "Fransa"),
-        [4] = ("France Sport", "Fransa Sport"),
-        [5] = ("Spain", "İspanya"),
-        [6] = ("Italy", "İtalya"),
-        [7] = ("Netherlands", "Hollanda"),
-        [8] = ("United Kingdom", "Birleşik Krallık"),
-        [9] = ("Portugal", "Portekiz"),
-        [10] = ("Russia", "Rusya"),
-        [11] = ("Poland", "Polonya"),
-        [12] = ("Romania", "Romanya"),
-        [13] = ("Balkans", "Balkanlar"),
-        [14] = ("Albania", "Arnavutluk"),
-        [15] = ("Bulgaria", "Bulgaristan"),
-        [16] = ("Arabia", "Arabistan"),
-    };
-
-    var categoryPriority = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
-    {
-        ["TR Spor"] = 1,
-        ["TR Ulusal"] = 2,
-        ["TR Film"] = 3,
-        ["TR Haber"] = 4,
-        ["TR Yaşam"] = 5,
-        ["TR Yerel"] = 6,
-        ["TR Radyo"] = 7,
-        ["TR Müzik"] = 8,
-        ["TR Belgesel"] = 9,
-        ["TR Çocuk"] = 10,
-        ["TR Dini"] = 11,
-        ["TR Diğer"] = 12,
-    };
-
-    var handler = new HttpClientHandler
-    {
-        ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
-    };
-
-    using var httpClient = new HttpClient(handler)
-    {
-        Timeout = TimeSpan.FromSeconds(15)
-    };
-    httpClient.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "application/json");
-    httpClient.DefaultRequestHeaders.TryAddWithoutValidation("Referer", "https://geil.to/");
-    httpClient.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "AirTV-STB/1.0.0");
-
-    var allChannels = new List<(int CountryOrder, ChannelRecord Channel)>();
-
-    foreach (var (countryOrder, (engName, trName)) in countries)
-    {
-        var groupChannels = await PlaylistService.FetchGroupAsync(
-            httpClient,
-            engName,
-            trName,
-            useTrGroups,
-            initialCursors,
-            logger
-        );
-
-        logger.LogInformation("{TrName} ({EngName}): {Count} kanal kaydı oluşturuldu.", trName, engName, groupChannels.Count);
-
-        foreach (var ch in groupChannels)
-        {
-            allChannels.Add((countryOrder, ch));
-        }
+        allChannels.Add((countryOrder, ch));
     }
+}
 
-    var sortedChannels = allChannels
-        .OrderBy(item => PlaylistService.GetSortKey(item.Channel, item.CountryOrder, categoryPriority).Priority)
-        .ThenBy(item => PlaylistService.GetSortKey(item.Channel, item.CountryOrder, categoryPriority).Group, StringComparer.OrdinalIgnoreCase)
-        .ThenBy(item => PlaylistService.GetSortKey(item.Channel, item.CountryOrder, categoryPriority).Name, StringComparer.OrdinalIgnoreCase)
-        .Select(item => item.Channel)
-        .ToList();
+var sortedChannels = allChannels
+    .OrderBy(item => PlaylistService.GetSortKey(item.Channel, item.CountryOrder, categoryPriority).Priority)
+    .ThenBy(item => PlaylistService.GetSortKey(item.Channel, item.CountryOrder, categoryPriority).Group, StringComparer.OrdinalIgnoreCase)
+    .ThenBy(item => PlaylistService.GetSortKey(item.Channel, item.CountryOrder, categoryPriority).Name, StringComparer.OrdinalIgnoreCase)
+    .Select(item => item.Channel)
+    .ToList();
 
-    var m3uContent = PlaylistService.BuildM3uContent(sortedChannels);
+var m3uContent = PlaylistService.BuildM3uContent(sortedChannels);
 
-    var outDir = Path.GetDirectoryName(outputFile);
-    if (!string.IsNullOrWhiteSpace(outDir) && outDir != ".")
+var outDir = Path.GetDirectoryName(outputFile);
+if (!string.IsNullOrWhiteSpace(outDir) && outDir != ".")
+{
+    Directory.CreateDirectory(outDir);
+}
+
+await File.WriteAllTextAsync(outputFile, m3uContent, new UTF8Encoding(false));
+
+var groupOrderMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+foreach (var item in allChannels)
+{
+    var grp = item.Channel.Group;
+    if (!groupOrderMap.ContainsKey(grp))
     {
-        Directory.CreateDirectory(outDir);
+        groupOrderMap[grp] = PlaylistService.GetSortKey(item.Channel, item.CountryOrder, categoryPriority).Priority;
     }
+}
 
-    await File.WriteAllTextAsync(outputFile, m3uContent, new UTF8Encoding(false));
-
-    var bytes = Encoding.UTF8.GetBytes(m3uContent);
-    var fileName = Path.GetFileName(outputFile);
-    return Results.File(bytes, "audio/x-mpegurl; charset=utf-8", fileName);
-});
-
-app.Run();
+PlaylistService.PrintGroupSummary(sortedChannels, groupOrderMap);
+Console.WriteLine($"Başarılı! {allChannels.Count} kanal işlendi ve '{outputFile}' dosyasına kaydedildi.");
 
 internal sealed record ChannelRecord(string Id, string Name, string Group, string TvgId);
 
-internal sealed class ChannelPayload
-{
-    public List<ChannelItem>? Items { get; set; }
-    public int? NextCursor { get; set; }
-    public int? CursorNext { get; set; }
-}
-
 internal sealed class ChannelItem
 {
-    public object? Id { get; set; }
-    public string? Name { get; set; }
-    public string? TvgId { get; set; }
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string TvgId { get; set; } = "";
 }
 
 internal static class PlaylistService
@@ -194,7 +185,7 @@ internal static class PlaylistService
         ['Û'] = 'U', ['û'] = 'u',
     };
 
-    public static string CleanChannelName(string? name)
+    public static string CleanChannelName(string name)
     {
         if (string.IsNullOrWhiteSpace(name))
             return "Bilinmeyen Kanal";
@@ -211,13 +202,14 @@ internal static class PlaylistService
         return s.Trim();
     }
 
-    public static string NormalizeForCategory(string? name)
+    public static string NormalizeForCategory(string name)
     {
         var s = CleanChannelName(name);
         var sb = new StringBuilder(s.Length);
         foreach (var ch in s)
         {
-            sb.Append(CharMap.TryGetValue(ch, out var mapped) ? mapped : ch);
+            char mapped;
+            sb.Append(CharMap.TryGetValue(ch, out mapped) ? mapped : ch);
         }
         s = sb.ToString();
 
@@ -253,7 +245,8 @@ internal static class PlaylistService
         Dictionary<string, int> categoryPriority)
     {
         var culture = CultureInfo.InvariantCulture;
-        if (categoryPriority.TryGetValue(ch.Group, out var p))
+        int p;
+        if (categoryPriority.TryGetValue(ch.Group, out p))
             return (p, ch.Group.ToLower(culture), ch.Name.ToLower(culture));
 
         return (100 + countryOrder, ch.Group.ToLower(culture), ch.Name.ToLower(culture));
@@ -264,8 +257,7 @@ internal static class PlaylistService
         string engName,
         string trName,
         bool useTrGroupTitle,
-        List<int> initialCursors,
-        ILogger logger)
+        List<int> initialCursors)
     {
         var channels = new List<ChannelRecord>();
         var seenEntries = new HashSet<(string Id, string Group)>();
@@ -291,26 +283,30 @@ internal static class PlaylistService
                 var items = new List<ChannelItem>();
                 int? nextCursor = null;
 
-                var root = await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
-                if (root.ValueKind == System.Text.Json.JsonValueKind.Array)
+                var root = await response.Content.ReadFromJsonAsync<JsonElement>();
+                if (root.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var el in root.EnumerateArray())
                         items.Add(ParseItem(el));
                 }
-                else if (root.ValueKind == System.Text.Json.JsonValueKind.Object)
+                else if (root.ValueKind == JsonValueKind.Object)
                 {
-                    if (root.TryGetProperty("items", out var itemsProp) && itemsProp.ValueKind == System.Text.Json.JsonValueKind.Array)
+                    JsonElement itemsProp;
+                    if (root.TryGetProperty("items", out itemsProp) && itemsProp.ValueKind == JsonValueKind.Array)
                     {
                         foreach (var el in itemsProp.EnumerateArray())
                             items.Add(ParseItem(el));
                     }
-                    if (root.TryGetProperty("next_cursor", out var nc) && nc.TryGetInt32(out var ncVal))
-                        nextCursor = ncVal;
-                    else if (root.TryGetProperty("cursor_next", out var cn) && cn.TryGetInt32(out var cnVal))
-                        nextCursor = cnVal;
+
+                    JsonElement cursorProp;
+                    int cursorVal;
+                    if (root.TryGetProperty("next_cursor", out cursorProp) && cursorProp.TryGetInt32(out cursorVal))
+                        nextCursor = cursorVal;
+                    else if (root.TryGetProperty("cursor_next", out cursorProp) && cursorProp.TryGetInt32(out cursorVal))
+                        nextCursor = cursorVal;
                 }
 
-                if (nextCursor is > 0 && nextCursor > cursor && !visitedCursors.Contains(nextCursor.Value))
+                if (nextCursor.HasValue && nextCursor.Value > cursor && !visitedCursors.Contains(nextCursor.Value))
                     cursorQueue.Add(nextCursor.Value);
 
                 if (items.Count == 0)
@@ -326,9 +322,9 @@ internal static class PlaylistService
 
                 foreach (var item in items)
                 {
-                    var chId = item.Id?.ToString()?.Trim() ?? "";
-                    var rawName = item.Name?.Trim() ?? "";
-                    var tvgId = item.TvgId?.Trim() ?? "";
+                    var chId = item.Id.Trim();
+                    var rawName = item.Name.Trim();
+                    var tvgId = item.TvgId.Trim();
 
                     if (string.IsNullOrEmpty(chId) || string.IsNullOrEmpty(rawName))
                         continue;
@@ -367,29 +363,36 @@ internal static class PlaylistService
             }
             catch (Exception ex)
             {
-                logger.LogWarning("[Uyarı] {EngName} (cursor={Cursor}) alınırken hata: {Message}", engName, cursor, ex.Message);
+                Console.Error.WriteLine($"[Uyarı] {engName} (cursor={cursor}) alınırken hata: {ex.Message}");
             }
         }
 
         return channels;
     }
 
-    private static ChannelItem ParseItem(System.Text.Json.JsonElement el)
+    private static ChannelItem ParseItem(JsonElement el)
     {
-        if (el.ValueKind != System.Text.Json.JsonValueKind.Object)
+        if (el.ValueKind != JsonValueKind.Object)
             return new ChannelItem();
 
-        string? id = null;
-        if (el.TryGetProperty("id", out var idProp))
-            id = idProp.ValueKind == System.Text.Json.JsonValueKind.String ? idProp.GetString() : idProp.ToString();
+        var id = "";
+        JsonElement idProp;
+        if (el.TryGetProperty("id", out idProp))
+        {
+            id = idProp.ValueKind == JsonValueKind.String
+                ? (idProp.GetString() ?? "")
+                : idProp.ToString();
+        }
 
-        var name = el.TryGetProperty("name", out var nameProp) && nameProp.ValueKind == System.Text.Json.JsonValueKind.String
-            ? nameProp.GetString()
-            : null;
+        var name = "";
+        JsonElement nameProp;
+        if (el.TryGetProperty("name", out nameProp) && nameProp.ValueKind == JsonValueKind.String)
+            name = nameProp.GetString() ?? "";
 
-        var tvgId = el.TryGetProperty("tvg_id", out var tvgProp) && tvgProp.ValueKind == System.Text.Json.JsonValueKind.String
-            ? tvgProp.GetString()
-            : null;
+        var tvgId = "";
+        JsonElement tvgProp;
+        if (el.TryGetProperty("tvg_id", out tvgProp) && tvgProp.ValueKind == JsonValueKind.String)
+            tvgId = tvgProp.GetString() ?? "";
 
         return new ChannelItem { Id = id, Name = name, TvgId = tvgId };
     }
@@ -407,5 +410,21 @@ internal static class PlaylistService
         }
 
         return sb.ToString();
+    }
+
+    public static void PrintGroupSummary(IEnumerable<ChannelRecord> channels, Dictionary<string, int> orderMap)
+    {
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var ch in channels)
+        {
+            counts[ch.Group] = counts.TryGetValue(ch.Group, out var c) ? c + 1 : 1;
+        }
+
+        Console.WriteLine("\nGrup / Kategori Dağılımı (Sıralı):");
+        foreach (var kvp in counts.OrderBy(x => orderMap.TryGetValue(x.Key, out var o) ? o : 999)
+                                   .ThenBy(x => x.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            Console.WriteLine($"  - {kvp.Key}: {kvp.Value} kanal");
+        }
     }
 }
